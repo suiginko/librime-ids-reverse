@@ -862,7 +862,9 @@ function Store:parse_py_char()
   if p + 2 > endp then return false end
   local np = rd16(buf, p)
   p = p + 2
-  self.py_char_map = {}
+  self.py_char_index = {}
+  self.py_char_cache = {}
+  self.has_py_char = np > 0
   for _ = 1, np do
     if p + 2 > endp then return false end
     local len = rd16(buf, p)
@@ -873,14 +875,49 @@ function Store:parse_py_char()
     local m = rd16(buf, p)
     p = p + 2
     if p + m * 4 > endp then return false end
-    local ids = {}
-    for j = 1, m do
-      ids[j] = rd32(buf, p)
-      p = p + 4
-    end
-    self.py_char_map[py] = ids
+    self.py_char_index[py] = { off = sec.off + p, cnt = m }
+    p = p + m * 4
   end
   return true
+end
+
+function Store:decode_u32_array(off, n)
+  local ids = {}
+  if n <= 0 then return ids end
+  local slice = self:read_slice(off, n * 4)
+  local pos, rem, k = 0, n, 0
+  while rem > 0 do
+    local batch = rem < 256 and rem or 256
+    local vals = { string.unpack(array_format(U32_ARRAY_FORMAT, batch, "I4"), slice, pos + 1) }
+    for i = 1, batch do
+      k = k + 1
+      ids[k] = vals[i]
+    end
+    pos = pos + batch * 4
+    rem = rem - batch
+  end
+  return ids
+end
+
+function Store:py_chars(py)
+  local hit = self.py_char_cache[py]
+  if hit then return hit end
+  local idx = self.py_char_index and self.py_char_index[py]
+  if not idx then return nil end
+  local ids = self:decode_u32_array(idx.off, idx.cnt)
+  self.py_char_cache[py] = ids
+  return ids
+end
+
+-- PY_CHAR 每个拼音列表已按 (-freq, id) 预排；只需要前 limit 项时避免解码尾部条目。
+function Store:py_chars_top(py, limit)
+  if not limit or limit <= 0 then return self:py_chars(py) end
+  local hit = self.py_char_cache[py]
+  if hit then return hit end
+  local idx = self.py_char_index and self.py_char_index[py]
+  if not idx then return nil end
+  if idx.cnt <= limit then return self:py_chars(py) end
+  return self:decode_u32_array(idx.off, limit)
 end
 
 function Store:parse_key_recs()
@@ -1612,6 +1649,20 @@ do
                 if ok_alt then
                   fast_kind, fast_set, fast_repl = "alt_suffix", suf_list, repl
                 end
+              else
+                local z1, z2 = pat:match("^%^%(([a-zA-Z]+)%)%(([a-zA-Z]+)%)%?%$$")
+                if z1 and z2 and repl == "$1$1$2" then
+                  fast_set = {}
+                  for idx = 1, #z1 do fast_set[z1:byte(idx)] = true end
+                  fast_kind, fast_pat = "dup_opt_suf", z2
+                else
+                  local d1 = pat:match("^%^%(([a-zA-Z]+)%)%(%.%*%)%$$")
+                  if d1 and repl == "$1$1$2" then
+                    fast_set = {}
+                    for idx = 1, #d1 do fast_set[d1:byte(idx)] = true end
+                    fast_kind = "dup_rest"
+                  end
+                end
               end
             end
           end
@@ -1714,6 +1765,21 @@ do
           if out ~= key then return out end
           return nil
         end
+      end
+      return nil
+    elseif rule.fast_kind == "dup_opt_suf" then
+      local b = key:byte(1)
+      if b and rule.fast_set[b] then
+        local suf = rule.fast_pat
+        if #key == 1 or (#key == 1 + #suf and key:sub(2) == suf) then
+          return key:sub(1, 1) .. key
+        end
+      end
+      return nil
+    elseif rule.fast_kind == "dup_rest" then
+      local b = key:byte(1)
+      if b and rule.fast_set[b] and #key >= 1 then
+        return key:sub(1, 1) .. key
       end
       return nil
     elseif rule.erase then
@@ -2107,7 +2173,7 @@ local function get_comps_by_prefix(store, pref)
       local function freq(t)
         local cp = store:token_cp_of(t)
         local id = cp ~= 0 and store:id_of_cp(cp) or INVALID_ID
-        return id == INVALID_ID and 0 or store:hot(id).freq
+        return id == INVALID_ID and 0 or store:hot_freq(id)
       end
       return freq(a) > freq(b)
     end)
@@ -2414,7 +2480,7 @@ local function add_posting_cps(store, key, limit, quota, cp_list, seen,
     if not seen[id] then
       seen[id] = true
       local keep = true
-      if disabled_blocks and disabled_blocks[store:hot(id).block] then
+      if disabled_blocks and disabled_blocks[store:hot_block(id)] then
         keep = false
       end
       if keep then
@@ -2429,7 +2495,7 @@ local function add_posting_cps(store, key, limit, quota, cp_list, seen,
     if seen[id] then return true end
     seen[id] = true
     local keep = true
-    if disabled_blocks and disabled_blocks[store:hot(id).block] then
+    if disabled_blocks and disabled_blocks[store:hot_block(id)] then
       keep = false
     end
     if keep then
@@ -2446,7 +2512,7 @@ local function add_single_cp(store, cp_list, seen, limit, ch, disabled_blocks)
   local id = cp ~= 0 and store:id_of_cp(cp) or INVALID_ID
   if id == INVALID_ID or seen[id] then return false end
   seen[id] = true
-  if disabled_blocks and disabled_blocks[store:hot(id).block] then
+  if disabled_blocks and disabled_blocks[store:hot_block(id)] then
     return false
   end
   cp_list[#cp_list + 1] = id
@@ -4028,9 +4094,8 @@ local function search_hybrid(store, components, codec, max_results,
 end
 
 local function get_pinyin_candidates(store, pinyin, limit)
-  local pcm = store.py_char_map
-  if pcm and next(pcm) then
-    local list = pcm[pinyin]
+  if store.has_py_char then
+    local list = store:py_chars_top(pinyin, limit)
     if not list then return {} end
     local ids = {}
     local n = #list
@@ -4087,7 +4152,6 @@ local function get_component_candidates(store, raw_code, codec, limit)
   if #lookups == 0 then return {} end
   local unbounded = exact and #lookups == 1
 
-  local pcm = store.py_char_map
   local ids, seen = {}, {}
   local function add_id(id)
     if id ~= INVALID_ID and not seen[id] then
@@ -4096,11 +4160,25 @@ local function get_component_candidates(store, raw_code, codec, limit)
     end
   end
 
-  if pcm and next(pcm) then
-    for _, lookup in ipairs(lookups) do
-      local list = pcm[lookup]
+  if store.has_py_char then
+    local top_n = (not unbounded and limit and limit > 0) and limit or 0
+    if #lookups == 1 then
+      local list = store:py_chars_top(lookups[1], top_n)
       if list then
-        for _, id in ipairs(list) do add_id(id) end
+        local n = #list
+        if top_n > 0 and n > top_n then n = top_n end
+        for i = 1, n do ids[i] = list[i] end
+      end
+      cache_put(prefix_cache, pkey, ids, 128)
+      return ids
+    end
+    -- 每个 PY_CHAR 列表已按 (-freq, id) 排序，全集 top-K 必定落在各表前 K 项之内。
+    for _, lookup in ipairs(lookups) do
+      local list = store:py_chars_top(lookup, top_n)
+      if list then
+        local n = #list
+        if top_n > 0 and n > top_n then n = top_n end
+        for i = 1, n do add_id(list[i]) end
       end
     end
   else
@@ -4146,7 +4224,6 @@ end
 local function build_comment(store, id, show_pinyin, show_ids, show_unicode,
                              show_block, ids_format)
   local py, ids = store:cold(id)
-  local h = store:hot(id)
   local parts = {}
   if show_pinyin and py ~= "" then parts[#parts + 1] = py end
   if show_ids and ids ~= "" then
@@ -4154,7 +4231,7 @@ local function build_comment(store, id, show_pinyin, show_ids, show_unicode,
   end
   local cp = store:cp_of_id(id)
   if show_unicode then parts[#parts + 1] = string.format("%04X", cp) end
-  if show_block then parts[#parts + 1] = block_name(h.block) end
+  if show_block then parts[#parts + 1] = block_name(store:hot_block(id)) end
   return join(parts, " ")
 end
 
@@ -5093,11 +5170,11 @@ local function build_multi_component_candidates(store, tokens, segment, config,
       -- Segment 解码出的标准拼音（不再当作输入码处理）。
       local ids = get_pinyin_candidates(store, token, 80)
       for _, id in ipairs(ids) do
-        if not (disabled and disabled[store:hot(id).block]) then
+        if not (disabled and disabled[store:hot_block(id)]) then
           local cp = store:cp_of_id(id)
           if cp ~= 0 then
             opts[#opts + 1] = { text = cp_to_utf8(cp), rank = #opts,
-                                freq = store:hot(id).freq }
+                                freq = store:hot_freq(id) }
             if #opts >= per_token_limit then break end
           end
         end
@@ -5106,11 +5183,11 @@ local function build_multi_component_candidates(store, tokens, segment, config,
       local ids = get_component_candidates(store, token,
                                            get_codec(store, config), 80)
       for _, id in ipairs(ids) do
-        if not (disabled and disabled[store:hot(id).block]) then
+        if not (disabled and disabled[store:hot_block(id)]) then
           local cp = store:cp_of_id(id)
           if cp ~= 0 then
             opts[#opts + 1] = { text = cp_to_utf8(cp), rank = #opts,
-                                freq = store:hot(id).freq }
+                                freq = store:hot_freq(id) }
             if #opts >= per_token_limit then break end
           end
         end
@@ -5244,13 +5321,18 @@ local function query_hybrid(segment, env)
   local has_hybrid = segment:has_tag(env.config.hybrid.tag)
   local has_component = segment:has_tag("hanzi_component")
   if not has_hybrid and not has_component then return end
-  local store = ensure_store(env.config)
-  if not store then return end
 
   local st = read_hybrid_state(ctx, env.config.hybrid.prefix)
   local pending = st.pending
   local variant_pending = ends_with(pending, env.config.variant_trigger)
   local variant_result = ctx:get_property(VARIANTS_RESULT_PROPERTY)
+  if pending == "" and #st.components == 0 and not variant_pending
+     and variant_result == "" then
+    return
+  end
+
+  local store = ensure_store(env.config)
+  if not store then return end
   local variant_result_stage = false
   if not variant_pending and variant_result ~= "" then
     if ends_with(pending, variant_result) then
