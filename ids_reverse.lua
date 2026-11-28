@@ -1532,10 +1532,15 @@ do
     if op == "xlit" then
       if #parts < 3 then return nil end
       local map = {}
+      local str_map = {}
       local left = utf8_codepoints(parts[2])
       local right = utf8_codepoints(parts[3])
-      for i = 1, math.min(#left, #right) do map[left[i]] = right[i] end
-      return { kind = "xlit", map = map, addition = true, deletion = true }
+      for i = 1, math.min(#left, #right) do
+        map[left[i]] = right[i]
+        str_map[utf8.char(left[i])] = utf8.char(right[i])
+      end
+      return { kind = "xlit", map = map, str_map = str_map,
+               addition = true, deletion = true }
     elseif op == "reorder" then
       if #parts < 2 then return nil end
       local order = {}
@@ -1568,28 +1573,53 @@ do
       elseif op == "derive" and parts[4] == "correction" then
         cred = SPELL_CORRECTION_PENALTY
       end
-      local fast_kind, fast_pat, fast_repl
-      if not deletion then
-        local pat, repl = parts[2], parts[3]
-        local p_pref = pat:match("^%^([a-zA-Z]+)$")
-        if p_pref and not repl:find("[%$%%]") then
-          fast_kind, fast_pat, fast_repl = "prefix", p_pref, repl
+      local fast_kind, fast_pat, fast_repl, fast_set
+      local pat, repl = parts[2], parts[3]
+      local p_pref = pat:match("^%^([a-zA-Z]+)$")
+      if p_pref and not repl:find("[%$%%]") then
+        fast_kind, fast_pat, fast_repl = "prefix", p_pref, repl
+      else
+        local p_suf = pat:match("^([a-zA-Z]+)%$$")
+        if p_suf and not repl:find("[%$%%]") then
+          fast_kind, fast_pat, fast_repl = "suffix", p_suf, repl
         else
-          local p_suf = pat:match("^([a-zA-Z]+)%$$")
-          if p_suf and not repl:find("[%$%%]") then
-            fast_kind, fast_pat, fast_repl = "suffix", p_suf, repl
+          local p_csuf = pat:match("^%(%.%)([a-zA-Z]+)%$$")
+          local r_csuf = p_csuf and repl:match("^%$1(.*)$")
+          if p_csuf and r_csuf and not r_csuf:find("[%$%%]") then
+            fast_kind, fast_pat, fast_repl = "c_suffix", p_csuf, r_csuf
           else
-            local p_csuf = pat:match("^%(%.%)([a-zA-Z]+)%$$")
-            local r_csuf = p_csuf and repl:match("^%$1([a-zA-Z]*)$")
-            if p_csuf and r_csuf then
-              fast_kind, fast_pat, fast_repl = "c_suffix", p_csuf, r_csuf
+            local p_cls, p_cls_suf = pat:match("^%[([a-zA-Z]+)%]([a-zA-Z]+)%$$")
+            if p_cls and p_cls_suf and not repl:find("[%$%%]") then
+              fast_set = {}
+              for idx = 1, #p_cls do fast_set[p_cls:byte(idx)] = true end
+              fast_kind, fast_pat, fast_repl = "cls_suffix", p_cls_suf, repl
+            else
+              local pc_cls, pc_suf = pat:match("^%(%[([a-zA-Z]+)%]%)([a-zA-Z]+)%$$")
+              local pc_repl = pc_cls and repl:match("^%$1(.*)$")
+              if pc_cls and pc_suf and pc_repl and not pc_repl:find("[%$%%]") then
+                fast_set = {}
+                for idx = 1, #pc_cls do fast_set[pc_cls:byte(idx)] = true end
+                fast_kind, fast_pat, fast_repl = "p_cls_suffix", pc_suf, pc_repl
+              elseif pat:find("|", 1, true) and not repl:find("[%$%%]") then
+                local alts = split_formula(pat, "|")
+                local ok_alt = #alts >= 2
+                local suf_list = {}
+                for _, alt in ipairs(alts) do
+                  local s = alt:match("^([a-zA-Z]+)%$$")
+                  if not s then ok_alt = false; break end
+                  suf_list[#suf_list + 1] = s
+                end
+                if ok_alt then
+                  fast_kind, fast_set, fast_repl = "alt_suffix", suf_list, repl
+                end
+              end
             end
           end
         end
       end
       return { kind = kind, ast = fast_kind and nil or compile_pattern(parts[2]),
                repl = parts[3], fast_kind = fast_kind, fast_pat = fast_pat,
-               fast_repl = fast_repl,
+               fast_repl = fast_repl, fast_set = fast_set,
                type = typ, cred = cred, addition = addition,
                deletion = deletion }
     end
@@ -1637,19 +1667,9 @@ do
 
   local function apply_rule_to_key(rule, key)
     if rule.kind == "xlit" then
-      local out = {}
-      local changed = false
-      for _, cp in ipairs(utf8_codepoints(key)) do
-        local mapped = rule.map[cp]
-        if mapped then
-          out[#out + 1] = utf8.char(mapped)
-          changed = true
-        else
-          out[#out + 1] = utf8.char(cp)
-        end
-      end
-      if not changed then return nil end
-      return table.concat(out)
+      local out, n = key:gsub("[%z\1-\127\194-\244][\128-\191]*", rule.str_map)
+      if n == 0 or out == key then return nil end
+      return out
     elseif rule.kind == "reorder" then
       return apply_reorder(rule, key)
     elseif rule.fast_kind == "prefix" then
@@ -1671,6 +1691,29 @@ do
       if #key > #p and key:sub(-#p) == p then
         local out = key:sub(1, #key - #p) .. rule.fast_repl
         if out ~= key then return out end
+      end
+      return nil
+    elseif rule.fast_kind == "cls_suffix" then
+      local p = rule.fast_pat
+      if #key > #p and key:sub(-#p) == p and rule.fast_set[key:byte(#key - #p)] then
+        local out = key:sub(1, #key - #p - 1) .. rule.fast_repl
+        if out ~= key then return out end
+      end
+      return nil
+    elseif rule.fast_kind == "p_cls_suffix" then
+      local p = rule.fast_pat
+      if #key > #p and key:sub(-#p) == p and rule.fast_set[key:byte(#key - #p)] then
+        local out = key:sub(1, #key - #p) .. rule.fast_repl
+        if out ~= key then return out end
+      end
+      return nil
+    elseif rule.fast_kind == "alt_suffix" then
+      for _, p in ipairs(rule.fast_set) do
+        if #key >= #p and key:sub(-#p) == p then
+          local out = key:sub(1, #key - #p) .. rule.fast_repl
+          if out ~= key then return out end
+          return nil
+        end
       end
       return nil
     elseif rule.erase then
@@ -1707,24 +1750,55 @@ do
     end
   end
 
+  local ZERO_DELTA = { type = SPELL_NORMAL, cred = 0 }
+
   local function apply_projection(script, rules)
     for _, rule in ipairs(rules) do
       local temp = {}
+      local shared = {}
+      local rule_delta = { type = rule.type or SPELL_NORMAL, cred = rule.cred or 0 }
+      local zero_delta = (rule_delta.type == SPELL_NORMAL and rule_delta.cred == 0)
+
+      local function assign_fast(k, values)
+        if not temp[k] then
+          temp[k] = values
+          shared[k] = true
+          return true
+        end
+        return false
+      end
+
+      local function ensure_unshared(k)
+        if shared[k] then
+          local copy = {}
+          for idx, v in ipairs(temp[k]) do
+            copy[idx] = { str = v.str, type = v.type, cred = v.cred }
+          end
+          temp[k] = copy
+          shared[k] = nil
+        end
+      end
+
       for key, values in pairs(script) do
         local newkey = apply_rule_to_key(rule, key)
         if newkey ~= nil then
           if not rule.deletion then
-            merge_spelling_values(temp, key, { type = SPELL_NORMAL, cred = 0 },
-                                  values)
+            if not assign_fast(key, values) then
+              ensure_unshared(key)
+              merge_spelling_values(temp, key, ZERO_DELTA, values)
+            end
           end
           if rule.addition and newkey ~= "" then
-            merge_spelling_values(temp, newkey,
-                                  { type = rule.type or SPELL_NORMAL,
-                                    cred = rule.cred or 0 }, values)
+            if not (zero_delta and assign_fast(newkey, values)) then
+              ensure_unshared(newkey)
+              merge_spelling_values(temp, newkey, rule_delta, values)
+            end
           end
         else
-          merge_spelling_values(temp, key, { type = SPELL_NORMAL, cred = 0 },
-                                values)
+          if not assign_fast(key, values) then
+            ensure_unshared(key)
+            merge_spelling_values(temp, key, ZERO_DELTA, values)
+          end
         end
       end
       script = temp
@@ -2552,7 +2626,7 @@ local function get_candidates_for_term_full(store, info, disabled_blocks)
       for _, id in ipairs(head) do
         if not seen[id] then
           seen[id] = true
-          if not (disabled_blocks and disabled_blocks[store:hot(id).block]) then
+          if not (disabled_blocks and disabled_blocks[store:hot_block(id)]) then
             ids[#ids + 1] = id
           end
         end
@@ -2560,7 +2634,7 @@ local function get_candidates_for_term_full(store, info, disabled_blocks)
       store:for_each_full(e, function(id)
         if seen[id] then return true end
         seen[id] = true
-        if not (disabled_blocks and disabled_blocks[store:hot(id).block]) then
+        if not (disabled_blocks and disabled_blocks[store:hot_block(id)]) then
           ids[#ids + 1] = id
         end
         return true
@@ -2815,30 +2889,72 @@ local function search_components(store, query_str, max_results, codec,
           local e = store:find_key(k)
           if e then t_entries[#t_entries + 1] = e end
         end
-        if not t.is_pref and #t_entries > 0 then
-          for _, id in ipairs(current) do
-            for j = 1, #t_entries do
-              if store:full_contains(t_entries[j], id) then
-                filtered[#filtered + 1] = id
-                break
+        local union_words = nil
+        local t_obufs = {}
+        local t_ocnts = {}
+        local words_count = (store.num_chars + 63) >> 6
+        for j = 1, #t_entries do
+          local te = t_entries[j]
+          if te.kind == 1 then
+            local warr = te._words
+            if warr then
+              if not union_words then
+                union_words = {}
+                for w = 1, words_count do union_words[w] = warr[w] end
+              else
+                for w = 1, words_count do union_words[w] = union_words[w] | warr[w] end
+              end
+            else
+              local slice = store:read_slice(store.post_off + te.full_off, words_count * 8)
+              if not union_words then union_words = {} end
+              local pos, rem, idx = 0, words_count, 0
+              while rem > 0 do
+                local n = rem < 256 and rem or 256
+                local vals = { string.unpack(array_format(U64_ARRAY_FORMAT, n, "I8"), slice, pos + 1) }
+                for k = 1, n do
+                  idx = idx + 1
+                  union_words[idx] = (union_words[idx] or 0) | vals[k]
+                end
+                pos = pos + n * 8
+                rem = rem - n
               end
             end
+          elseif te.full_cnt > 0 then
+            t_obufs[#t_obufs + 1] = store:read_slice(store.post_off + te.full_off, te.full_cnt * 4)
+            t_ocnts[#t_ocnts + 1] = te.full_cnt
+          end
+        end
+
+        local function in_t_entries(id)
+          if union_words then
+            local word = union_words[(id >> 6) + 1]
+            if word and ((word >> (id & 63)) & 1) ~= 0 then return true end
+          end
+          for j = 1, #t_obufs do
+            local buf, lo, hi = t_obufs[j], 0, t_ocnts[j] - 1
+            while lo <= hi do
+              local mid = (lo + hi) // 2
+              local v = rd32(buf, mid * 4)
+              if v == id then return true end
+              if v < id then lo = mid + 1 else hi = mid - 1 end
+            end
+          end
+          return false
+        end
+
+        if not t.is_pref and #t_entries > 0 then
+          for _, id in ipairs(current) do
+            if in_t_entries(id) then filtered[#filtered + 1] = id end
           end
         else
+          local want_tok = {}
+          for _, tok in ipairs(t.tokens) do want_tok[tok] = true end
           for _, id in ipairs(current) do
-            local cs = store:comp_set(id)
-            local cn = #cs
-            local matched = false
-            local a, b = 1, 1
-            local toks = t.tokens
-            while a <= cn and b <= #toks do
-              if cs[a] == toks[b] then matched = true; break
-              elseif cs[a] < toks[b] then a = a + 1
-              else b = b + 1 end
-            end
+            local matched = in_t_entries(id)
             if not matched then
-              for j = 1, #t_entries do
-                if store:full_contains(t_entries[j], id) then matched = true; break end
+              local cs = store:comp_set(id)
+              for k = 1, #cs do
+                if want_tok[cs[k]] then matched = true; break end
               end
             end
             if matched then filtered[#filtered + 1] = id end
