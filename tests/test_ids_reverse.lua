@@ -16,16 +16,18 @@ assert(store, "failed to load " .. bin .. ": " .. tostring(err))
 
 local full = I.get_codec(store, { algebra = {} })
 local flypy_rules = {
-  "xform/^zh/v/", "xform/^ch/i/", "xform/^sh/u/",
-  "xform/iu$/q/", "xform/(.)ei$/$1w/", "xform/uan$/r/",
-  "xform/[uv]e$/t/", "xform/un$/y/", "xform/uo$/o/", "xform/ie$/p/",
-  "xform/(.)iao$/$1n/", "xform/(.)iang$/$1l/", "xform/(.)iong$/$1s/",
-  "xform/(.)uai$/$1k/", "xform/(.)ing$/$1k/", "xform/(.)ian$/$1m/",
-  "xform/(.)uang$/$1l/", "xform/(.)ai$/$1d/", "xform/(.)en$/$1f/",
-  "xform/(.)eng$/$1g/", "xform/(.)ang$/$1h/", "xform/(.)an$/$1j/",
-  "xform/(.)ou$/$1z/", "xform/(.)ao$/$1c/", "xform/(.)in$/$1b/",
-  "xform/(.)ia$/$1x/", "xform/(.)ua$/$1x/", "xform/(.)ong$/$1s/",
-  "xform/(.)ui$/$1v/",
+  "xform/^([aoe])(ng)?$/$1$1$2/",
+  "xform/iu$/Q/", "xform/(.)ei$/$1W/", "xform/uan$/R/",
+  "xform/[uv]e$/T/", "xform/un$/Y/", "xform/^sh/U/", "xform/^ch/I/", "xform/^zh/V/",
+  "xform/uo$/O/", "xform/ie$/P/",
+  "xform/(.)iao$/$1N/", "xform/(.)iang$/$1L/", "xform/(.)iong$/$1S/",
+  "xform/(.)uai$/$1K/", "xform/(.)ing$/$1K/", "xform/(.)ian$/$1M/",
+  "xform/(.)uang$/$1L/", "xform/(.)ai$/$1D/", "xform/(.)en$/$1F/",
+  "xform/(.)eng$/$1G/", "xform/(.)ang$/$1H/", "xform/(.)an$/$1J/",
+  "xform/(.)ou$/$1Z/", "xform/(.)ao$/$1C/", "xform/(.)in$/$1B/",
+  "xform/(.)ia$/$1X/", "xform/(.)ua$/$1X/", "xform/(.)ong$/$1S/",
+  "xform/(.)ui$/$1V/",
+  "xlit/QWRTYUIOPSDFGHJKLZXCVBNM/qwrtyuiopsdfghjklzxcvbnm/",
 }
 local flypy = I.get_codec(store, { algebra = flypy_rules })
 
@@ -357,6 +359,23 @@ combo = {}
 for i, cand in ipairs(emitted) do combo[i] = cand.text end
 combo_text = table.concat(combo, " ")
 ok(contains(combo_text, "木木"), "Omumu 生成 木木 组合候选")
+
+local function has_code_py(codec, code, expected)
+  for _, py in ipairs(codec:decode_exact(code)) do
+    if py == expected then return true end
+  end
+  return false
+end
+ok(has_code_py(flypy, "iu", "chu"), "flypy iu 解码包含 chu")
+ok(has_code_py(flypy, "ie", "che"), "flypy ie 解码包含 che")
+ok(has_code_py(flypy, "uj", "shan"), "flypy uj 解码包含 shan")
+ok(has_code_py(flypy, "ue", "she"), "flypy ue 解码包含 she")
+ok(has_code_py(flypy, "ve", "zhe"), "flypy ve 解码包含 zhe")
+ok(has_code_py(flypy, "ch", "cang"), "flypy ch 解码包含 cang")
+ok(has_code_py(flypy, "sh", "sang"), "flypy sh 解码包含 sang")
+ok(has_code_py(flypy, "zh", "zang"), "flypy zh 解码包含 zang")
+ok(contains(chars(I.get_component_candidates(store, "iu", flypy, 0)), "出"),
+   "flypy 输入码 iu 候选包含 出")
 
 _G.Candidate = saved_candidate
 _G.yield = saved_yield

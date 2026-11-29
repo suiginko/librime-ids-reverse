@@ -254,14 +254,19 @@ ids_reverse:
 
 ```yaml
 ids_reverse:
-  # 留空 = 全拼。
+  # 留空 = 全拼；双拼建议用大写占位 + xlit 还原，避免 chu->iu->q、shan->uan->r 等串联误改写。
   algebra:
-    - xform/^zh/v/
-    - xform/^ch/i/
-    - xform/^sh/u/
-    - xform/iu$/q/
-    - xform/(.)ei$/$1w/
-    # ...
+    - xform/^([aoe])(ng)?$/$1$1$2/
+    - xform/iu$/Q/
+    - xform/(.)ei$/$1W/
+    - xform/uan$/R/
+    - xform/[uv]e$/T/
+    - xform/un$/Y/
+    - xform/^sh/U/
+    - xform/^ch/I/
+    - xform/^zh/V/
+    # ... 其余韵母映射到大写占位符后统一 xlit 转小写 ...
+    - xlit/QWRTYUIOPSDFGHJKLZXCVBNM/qwrtyuiopsdfghjklzxcvbnm/
 ```
 
 规则方向与 Rime 一致：**标准拼音 → 输入码**。插件会把规则应用到
