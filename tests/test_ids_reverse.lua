@@ -180,7 +180,23 @@ ok(dingkou_ke ~= nil and dingkou_ding ~= nil and dingkou_ke < dingkou_ding,
 ok(utf8.char(store:cp_of_id(search("kz", flypy)[1])) == "口",
    "I flypy kz 优先部件 口")
 ok(contains(chars(search("shuigong")), "江"), "I shuigong 包含 江")
-ok(contains(chars(search("bibi")), "比"), "I bibi 包含 比")
+local bibi_chars = chars(search("bibi"))
+ok(contains(bibi_chars, "比"), "I bibi 包含 比")
+ok(not contains(bibi_chars, "鼻"), "I bibi 不回退混入单次 鼻")
+local h3_ids = search("huohuohuo")
+local h3_full = chars(h3_ids)
+ok(utf8.char(store:cp_of_id(h3_ids[1])) == "焱", "I huohuohuo 首选 焱")
+ok(not contains(h3_full, "域") and not contains(h3_full, "惑"),
+   "I huohuohuo 不混入单或字 域/惑")
+local h3_flypy_ids = search("hohoho", flypy)
+local h3_flypy = chars(h3_flypy_ids)
+ok(utf8.char(store:cp_of_id(h3_flypy_ids[1])) == "焱", "I flypy hohoho 首选 焱")
+ok(not contains(h3_flypy, "域"), "I flypy hohoho 不混入单或字 域")
+local h2_flypy_ids = search("hoho", flypy)
+local h2_flypy = chars(h2_flypy_ids)
+ok(utf8.char(store:cp_of_id(h2_flypy_ids[1])) == "炎"
+   and not contains(h2_flypy, "域"),
+   "I flypy hoho 首选 炎 且不混入 域")
 ok(#search("m") == 0, "I 禁用单字母简拼 m 为空")
 ok(#search("sh") == 0, "I 禁用不完整前缀 sh 为空")
 local ding_full = search("ding")

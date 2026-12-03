@@ -2603,44 +2603,62 @@ local function literal_hits(store, id, q_counts, cache)
   return hits
 end
 
-local function keys_for_term(store, term, count, codec, allow_prefix)
+local function collect_keys_with_fallback(store, tokens, count)
   local keys = {}
-  local function add_token(t)
-    local e = store:find_key_by_token(t, count)
-    if not e and count > 1 then e = store:find_key_by_token(t, 1) end
-    if e then keys[#keys + 1] = e end
+  local min_m = count > 1 and 1 or count
+  for m = count, min_m, -1 do
+    for _, token in ipairs(tokens) do
+      local e = store:find_key_by_token(token, m)
+      if e then keys[#keys + 1] = e end
+    end
+    if #keys > 0 then return keys end
   end
+  return keys
+end
+
+local function collect_single_token_keys(store, token, count)
+  local min_m = count > 1 and 1 or count
+  for m = count, min_m, -1 do
+    local e = store:find_key_by_token(token, m)
+    if e then return { e } end
+  end
+  return {}
+end
+
+local function keys_for_term(store, term, count, codec, allow_prefix)
   local t = store:find_token(term)
   if t ~= nil then
-    add_token(t)
+    local keys = collect_single_token_keys(store, t, count)
     if #keys > 0 then return keys end
   end
   local pit = store.py_map[term]
   if pit then
-    for _, token in ipairs(pit) do add_token(token) end
+    local keys = collect_keys_with_fallback(store, pit, count)
     if #keys > 0 then return keys end
   end
   local rt = store:resolve_term(term)
-  if rt ~= nil then add_token(rt) end
-  if #keys > 0 or not allow_prefix or not codec
-     or not is_ascii_alpha_only(term) then
-    return keys
+  if rt ~= nil then
+    local keys = collect_single_token_keys(store, rt, count)
+    if #keys > 0 then return keys end
+  end
+  if not allow_prefix or not codec or not is_ascii_alpha_only(term) then
+    return {}
   end
   -- I 模式前缀码：term 是编码前缀时，展开为所有读音以它开头的部件 token。
-  local expanded = {}
+  local expanded_set, expanded_list = {}, {}
   local pinyins = codec:decode_prefix(ascii_lower(term))
   for _, pinyin in ipairs(pinyins) do
     local tokens = store.py_map[pinyin]
     if tokens then
       for _, token in ipairs(tokens) do
-        if not expanded[token] then
-          expanded[token] = true
-          add_token(token)
+        if not expanded_set[token] then
+          expanded_set[token] = true
+          expanded_list[#expanded_list + 1] = token
         end
       end
     end
   end
-  return keys
+  return collect_keys_with_fallback(store, expanded_list, count)
 end
 
 local function intersect_postings(store, terms, counts, codec, allow_prefix)
@@ -3004,6 +3022,150 @@ local function sort_hybrid_limit(store, cands, scores, lits, limit)
   return out
 end
 
+local function rank_with_scorer(store, cands, raw, normalized, exact_ids,
+                                ordered_exact_ids, score_limit, score_fn)
+  local limit = math.min(#cands, score_limit or 500)
+  local q_counts, needs_literal = build_literal_query(store, raw, normalized)
+  local lit_cache = store.literal_token_cache
+  local scores = {}
+  local lits = needs_literal and {} or nil
+  for i = 1, limit do
+    local id = cands[i]
+    local sc = score_fn(id)
+    if ordered_exact_ids and ordered_exact_ids[id] then
+      sc = boost_exact_order(sc)
+    elseif exact_ids and exact_ids[id] then
+      sc = boost_exact_structure(sc)
+    end
+    scores[i] = sc
+    if lits then lits[i] = literal_hits(store, id, q_counts, lit_cache) end
+  end
+  return sort_hybrid_limit(store, cands, scores, lits, limit)
+end
+
+local function build_pinyin_groups(store, normalized, codec, allow_prefix)
+  local groups, by_term = {}, {}
+  local total_req = 0
+  for _, raw in ipairs(normalized) do
+    local term = ascii_lower(raw)
+    total_req = total_req + 1
+    local idx = by_term[term]
+    if idx then
+      groups[idx].req = groups[idx].req + 1
+    else
+      local tok_set = {}
+      local count = 0
+      local function add_tok(t)
+        if t == nil then return end
+        local ct = store:canon_token(t)
+        if not tok_set[t] then tok_set[t] = true; count = count + 1 end
+        if ct ~= nil and not tok_set[ct] then tok_set[ct] = true; count = count + 1 end
+      end
+      local pit = store.py_map[term]
+      if pit then
+        for _, t in ipairs(pit) do add_tok(t) end
+      else
+        local rt = store:resolve_term(term)
+        if rt ~= nil then
+          add_tok(rt)
+        elseif allow_prefix and codec and is_ascii_alpha_only(term) then
+          for _, py in ipairs(codec:decode_prefix(term)) do
+            local toks = store.py_map[py]
+            if toks then
+              for _, t in ipairs(toks) do add_tok(t) end
+            end
+          end
+        end
+      end
+      if count == 0 then return nil, 0 end
+      idx = #groups + 1
+      groups[idx] = { req = 1, tokens = tok_set }
+      by_term[term] = idx
+    end
+  end
+  return groups, total_req
+end
+
+local function rank_hybrid_pinyin(store, cands, normalized, raw, codec,
+                              allow_prefix, exact_ids, ordered_exact_ids,
+                              score_limit)
+  local groups, total_req = build_pinyin_groups(store, normalized, codec,
+                                                allow_prefix)
+  if not groups then return nil end
+  local ng = #groups
+  local rem = {}
+  return rank_with_scorer(store, cands, raw, normalized, exact_ids,
+                          ordered_exact_ids, score_limit, function(id)
+    for g = 1, ng do rem[g] = groups[g].req end
+    local atoms = store:atomics(id)
+    local leaves = store:leaves(id)
+    local atom_n, leaf_n = #atoms, #leaves
+    local matched_slots = 0
+    local matched_non_atomic_leaves = 0
+    local atom_matched = {}
+    for a = 1, atom_n do
+      local at = atoms[a]
+      local cat = store:canon_token(at)
+      for g = 1, ng do
+        if rem[g] > 0 then
+          local ts = groups[g].tokens
+          if ts[at] or ts[cat] then
+            rem[g] = rem[g] - 1
+            matched_slots = matched_slots + 1
+            atom_matched[cat] = (atom_matched[cat] or 0) + 1
+            break
+          end
+        end
+      end
+      if matched_slots == total_req then break end
+    end
+    if matched_slots < total_req then
+      for l = 1, leaf_n do
+        local lt = leaves[l]
+        local clt = store:canon_token(lt)
+        local already = atom_matched[clt] or 0
+        if already > 0 then
+          atom_matched[clt] = already - 1
+        else
+          for g = 1, ng do
+            if rem[g] > 0 then
+              local ts = groups[g].tokens
+              if ts[lt] or ts[clt] then
+                rem[g] = rem[g] - 1
+                matched_slots = matched_slots + 1
+                matched_non_atomic_leaves = matched_non_atomic_leaves + 1
+                break
+              end
+            end
+          end
+          if matched_slots == total_req then break end
+        end
+      end
+    end
+    local missing_count = total_req - matched_slots
+    local extra_count
+    if matched_non_atomic_leaves > 0 and matched_slots == leaf_n
+       and leaf_n == total_req then
+      extra_count = 0
+    else
+      local base_n = (matched_non_atomic_leaves > 0 and leaf_n > atom_n)
+                     and leaf_n or atom_n
+      extra_count = base_n > matched_slots and (base_n - matched_slots) or 0
+    end
+    local score
+    if missing_count == 0 then
+      score = (extra_count == 0) and 50000000
+              or (20000000 - extra_count * 500000)
+    else
+      score = -missing_count * 5000000 - extra_count * 500000
+    end
+    local block = store:hot_block(id)
+    if block == 0 then score = score + 2000000
+    elseif block == 1 then score = score + 1000000 end
+    return score
+  end)
+end
+
 local function rank_hybrid_strings(store, cands, normalized, raw, exact_ids,
                                    ordered_exact_ids, score_limit)
   local user_atomics = {}
@@ -3020,51 +3182,32 @@ local function rank_hybrid_strings(store, cands, normalized, raw, exact_ids,
     end
   end
 
-  local limit = math.min(#cands, score_limit or 500)
-  local q_counts, needs_literal = build_literal_query(store, raw, normalized)
-  local lit_cache = store.literal_token_cache
-  local scores = {}
-  local lits = needs_literal and {} or nil
-  for i = 1, limit do
-    local id = cands[i]
-    local sc = score_hybrid_strings(store, id, norm_input, user_atomics,
-                                    user_atomic_seq, cache)
-    if ordered_exact_ids and ordered_exact_ids[id] then
-      sc = boost_exact_order(sc)
-    elseif exact_ids and exact_ids[id] then
-      sc = boost_exact_structure(sc)
-    end
-    scores[i] = sc
-    if lits then lits[i] = literal_hits(store, id, q_counts, lit_cache) end
-  end
-  return sort_hybrid_limit(store, cands, scores, lits, limit)
+  return rank_with_scorer(store, cands, raw, normalized, exact_ids,
+                          ordered_exact_ids, score_limit, function(id)
+    return score_hybrid_strings(store, id, norm_input, user_atomics,
+                                user_atomic_seq, cache)
+  end)
 end
 
 local function rank_hybrid(store, cands, normalized, raw, exact_ids,
-                           ordered_exact_ids, score_limit)
+                           ordered_exact_ids, score_limit, codec,
+                           pinyin_terms, allow_prefix)
   if #cands <= 1 or #normalized == 0 then return cands end
   local q = build_query_atoms(store, normalized)
   if not q then
+    if pinyin_terms then
+      local ranked = rank_hybrid_pinyin(store, cands, normalized, raw, codec,
+                                        allow_prefix, exact_ids,
+                                        ordered_exact_ids, score_limit)
+      if ranked then return ranked end
+    end
     return rank_hybrid_strings(store, cands, normalized, raw, exact_ids,
                                ordered_exact_ids, score_limit)
   end
-  local limit = math.min(#cands, score_limit or 500)
-  local q_counts, needs_literal = build_literal_query(store, raw, normalized)
-  local lit_cache = store.literal_token_cache
-  local scores = {}
-  local lits = needs_literal and {} or nil
-  for i = 1, limit do
-    local id = cands[i]
-    local sc = score_hybrid_tokens(store, id, q)
-    if ordered_exact_ids and ordered_exact_ids[id] then
-      sc = boost_exact_order(sc)
-    elseif exact_ids and exact_ids[id] then
-      sc = boost_exact_structure(sc)
-    end
-    scores[i] = sc
-    if lits then lits[i] = literal_hits(store, id, q_counts, lit_cache) end
-  end
-  return sort_hybrid_limit(store, cands, scores, lits, limit)
+  return rank_with_scorer(store, cands, raw, normalized, exact_ids,
+                          ordered_exact_ids, score_limit, function(id)
+    return score_hybrid_tokens(store, id, q)
+  end)
 end
 
 local function normalize_algebra_item(store, raw, codec)
@@ -3664,7 +3807,7 @@ local function search_by_leaves(store, leaves, codec, max_results,
   end
   cands = rank_hybrid(store, cands, normalized, leaves,
                       exact_count > 0 and exact_set or nil, ordered_arg,
-                      score_limit)
+                      score_limit, codec, pinyin_terms, allow_prefix)
 
   -- I 模式单音节完整读音：该读音的部件本身排在最前。
   if pinyin_terms then
