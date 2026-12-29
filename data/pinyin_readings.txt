@@ -1,5 +1,11 @@
 # Derived from han-readings-2026-12-22/读音表.txt: tone display, tone-numbered and toneless readings.
 〇	líng,xīng	ling2,xing1	ling,xing
+㋿	lìnghé		
+㍻	píngchéng		
+㍼	zhāohé		
+㍽	dàzhèng		
+㍾	míngzhì		
+㍿	zhūshìhuìshè		
 㐀	qiū	qiu1	qiu
 㐁	tiàn,tiǎn	tian4,tian3	tian
 㐂	xǐ	xi3	xi
@@ -27489,6 +27495,11 @@
 﨧	xiào	xiao4	xiao
 﨨	xìng	xing4	xing
 﨩	dǎo	dao3	dao
+𝍲	yī		
+𝍳	èr		
+𝍴	sān		
+𝍵	sì		
+𝍶	zhèng	zheng4	zheng
 𠀀	hē	he1	he
 𠀁	qī	qi1	qi
 𠀂	yǐ	yi3	yi

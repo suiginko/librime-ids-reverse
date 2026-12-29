@@ -237,6 +237,12 @@ std::string BuildComment(IdsStore& store,
         bname = "平假名";
       else if (cp >= 0x3000 && cp <= 0x303F)
         bname = "符号标点";
+      else if (cp >= 0x3200 && cp <= 0x32FF)
+        bname = "带圈字母";
+      else if (cp >= 0x3300 && cp <= 0x33FF)
+        bname = "兼容符号";
+      else if (cp >= 0x1D360 && cp <= 0x1D37F)
+        bname = "算筹计数";
       else if (cp >= 0x25A0 && cp <= 0x25FF)
         bname = "几何图形";
       else if (cp >= 0x2B730 && cp <= 0x2B73F)

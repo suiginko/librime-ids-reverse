@@ -826,4 +826,33 @@ do
      "O 氵日 不混入仅含 水 的 沓")
 end
 
+-- 年号合字、株式会社合字与正字计数 𝍶（正的异体字前五）回归测试。
+do
+  local reiwa_id = store:id_of_cp(0x32FF)
+  local corp_id = store:id_of_cp(0x337F)
+  local tally5_id = store:id_of_cp(0x1D376)
+  local zheng_id = store:id_of_cp(utf8.codepoint("正"))
+  ok(reiwa_id ~= 0xFFFFFFFF and
+     I.build_comment(store, reiwa_id, false, false, false, true, "unicode") == "带圈字母",
+     "㋿ 已收录且分区标注为 带圈字母")
+  ok(corp_id ~= 0xFFFFFFFF and
+     I.build_comment(store, corp_id, false, false, false, true, "unicode") == "兼容符号",
+     "㍿ 已收录且分区标注为 兼容符号")
+  ok(tally5_id ~= 0xFFFFFFFF and
+     I.build_comment(store, tally5_id, false, false, false, true, "unicode") == "算筹计数",
+     "𝍶 已收录且分区标注为 算筹计数")
+  local zheng_vars = store:variants(zheng_id)
+  local expected_tally = { 0x1D372, 0x1D373, 0x1D374, 0x1D375, 0x1D376 }
+  local tally_ok = #zheng_vars >= 5
+  if tally_ok then
+    for i = 1, 5 do
+      if store:cp_of_id(zheng_vars[i]) ~= expected_tally[i] then
+        tally_ok = false
+        break
+      end
+    end
+  end
+  ok(tally_ok, "𝍲~𝍶 按 1~5 顺序位于 正 的异体字前五位")
+end
+
 print(string.format("全部通过：%d 项", passed))
