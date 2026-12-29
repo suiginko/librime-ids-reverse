@@ -797,4 +797,17 @@ ok(old_store == nil and tostring(old_err):find("old IDS data", 1, true) ~= nil,
    "拒绝旧版 IDS5 v5 数据文件")
 end
 
+-- 鸟/鳥 与去横/去灬构形（BabelStone {53}/{47}）应能同时在 I/O 模式检出 岛/島。
+do
+  local i_niaoshan = chars(I.search_components(store, "niao3shan1", 60, full, nil))
+  ok(contains(i_niaoshan, "岛") and contains(i_niaoshan, "島"),
+     "I niao3shan1 同时包含 岛 与 島")
+  local o_niaoshan = chars(I.search_hybrid(store, { "鸟", "山" }, 60, nil))
+  ok(contains(o_niaoshan, "岛") and contains(o_niaoshan, "島"),
+     "O 鸟山 同时包含 岛 与 島")
+  local o_niaoshan_trad = chars(I.search_hybrid(store, { "鳥", "山" }, 60, nil))
+  ok(contains(o_niaoshan_trad, "岛") and contains(o_niaoshan_trad, "島"),
+     "O 鳥山 同时包含 岛 与 島")
+end
+
 print(string.format("全部通过：%d 项", passed))
