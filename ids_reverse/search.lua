@@ -56,9 +56,9 @@ local function create_search_module(text, store_mod)
     ["龟"] = true, ["几"] = true, ["八"] = true, ["巴"] = true, ["电"] = true,
     ["习"] = true,
     ["⺡"] = true, ["⺣"] = true, ["⺅"] = true, ["龵"] = true, ["⺖"] = true,
-    ["⺾"] = true, ["⺬"] = true, ["⺭"] = true, ["⻐"] = true, ["⻠"] = true,
-    ["⺰"] = true, ["⺲"] = true, ["⻌"] = true, ["⻖"] = true, ["⺩"] = true,
-    ["⺙"] = true, ["⺹"] = true, ["⺫"] = true, ["⺉"] = true, ["⺶"] = true,
+    ["⺾"] = true, ["⺬"] = true, ["衣"] = true, ["⻐"] = true, ["⻠"] = true,
+    ["⺰"] = true, ["犬"] = true, ["⻌"] = true, ["⻖"] = true, ["⺩"] = true,
+    ["⺙"] = true, ["⺹"] = true, ["网"] = true, ["⺉"] = true, ["⺶"] = true,
     ["㇒"] = true, ["㇐"] = true, ["㇑"] = true, ["㇔"] = true, ["㇏"] = true,
     ["㇀"] = true, ["乛"] = true, ["亅"] = true,
   }
