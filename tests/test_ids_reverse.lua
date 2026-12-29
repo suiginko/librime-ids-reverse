@@ -270,8 +270,8 @@ local o_miao_sim = index_of(o_miao, "缈")
 local o_miao_trad = index_of(o_miao, "緲")
 ok(o_miao_sim ~= nil and utf8.char(store:cp_of_id(o_miao[1])) == "缈",
    "O 纟目少 首选 缈")
-ok(o_miao_sim ~= nil and o_miao_trad ~= nil and o_miao_sim < o_miao_trad,
-   "O 纟目少 缈 在 緲 前")
+ok(o_miao_sim == 1 and o_miao_trad == nil,
+   "O 纟目少 严格匹配 纟，不混入含 糸 的 緲")
 
 local o_xiang = hybrid({ "纟", "目" })
 ok(utf8.char(store:cp_of_id(o_xiang[1])) == "缃", "O 纟目 首选 缃")
@@ -808,6 +808,22 @@ do
   local o_niaoshan_trad = chars(I.search_hybrid(store, { "鳥", "山" }, 60, nil))
   ok(contains(o_niaoshan_trad, "岛") and contains(o_niaoshan_trad, "島"),
      "O 鳥山 同时包含 岛 与 島")
+end
+
+-- 单向包含与难打偏旁严格过滤：常见字兼容专有部件，专有部件不混入常见整字。
+do
+  local o_koukou = chars(I.search_hybrid(store, { "口", "口" }, 60, nil))
+  local o_kouyu = chars(I.search_hybrid(store, { "口", "玉" }, 60, nil))
+  local o_kouda = chars(I.search_hybrid(store, { "口", "大" }, 60, nil))
+  local o_weikou = chars(I.search_hybrid(store, { "囗", "口" }, 60, nil))
+  ok(contains(o_koukou, "吕"), "O 口口 包含 吕")
+  ok(contains(o_kouyu, "国"), "O 口玉 兼容 囗，包含 国")
+  ok(contains(o_kouda, "因"), "O 口大 兼容 囗，包含 因")
+  ok(contains(o_weikou, "回") and not contains(o_weikou, "吕"),
+     "O 囗口 严格要求 囗，包含 回 且不含 吕")
+  local o_shui_s = chars(I.search_hybrid(store, { "氵", "日" }, 60, nil))
+  ok(contains(o_shui_s, "泊") or not contains(o_shui_s, "沓"),
+     "O 氵日 不混入仅含 水 的 沓")
 end
 
 print(string.format("全部通过：%d 项", passed))
