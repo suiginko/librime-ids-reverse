@@ -825,15 +825,35 @@ def main():
                             return ''
                         if len(m) == 1 and ord(m) > 127: return m
                         return ''
-                    clean_seq = re.sub(r'\(.*?\)', '', selected).replace('^', '').replace('$', '').strip()
-                    clean_seq = re.sub(r'\{([^{}]+)\}', replace_curly, clean_seq)
+                    def clean_babelstone(raw_seq):
+                        seq = re.sub(r'\(.*?\)', '', raw_seq).replace('^', '').replace('$', '').strip()
+                        return re.sub(r'\{([^{}]+)\}', replace_curly, seq)
+                    clean_seq = clean_babelstone(selected)
                     if ch not in char_primary_ids:
                         char_primary_ids[ch] = clean_seq
                     subs = [tok for tok in clean_seq if tok not in idc and tok != ch and is_valid_comp(tok)]
+                    seen_sigs = set(tuple(t) for t in char_all_trees[ch])
                     if subs:
                         if ch not in char_tree:
                             char_tree[ch] = subs
-                        char_all_trees[ch].append(subs)
+                        sig = tuple(subs)
+                        if sig not in seen_sigs:
+                            seen_sigs.add(sig)
+                            char_all_trees[ch].append(subs)
+                    prim_len = len(char_tree.get(ch, ()))
+                    for alt_raw in parts[2:]:
+                        if alt_raw == selected or '？' in alt_raw or '㇯' in alt_raw:
+                            continue
+                        alt_clean = clean_babelstone(alt_raw)
+                        alt_subs = [tok for tok in alt_clean if tok not in idc and tok != ch and is_valid_comp(tok)]
+                        if not alt_subs:
+                            continue
+                        if len(alt_subs) == 1 and prim_len >= 2:
+                            continue
+                        alt_sig = tuple(alt_subs)
+                        if alt_sig not in seen_sigs:
+                            seen_sigs.add(alt_sig)
+                            char_all_trees[ch].append(alt_subs)
 
     def parse_zitools_file(filepath, is_primary_source=False):
         if not os.path.exists(filepath): return
